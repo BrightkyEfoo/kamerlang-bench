@@ -1,0 +1,229 @@
+"""CLI du harness kamerlang-bench.
+
+Sous-commandes (conformes à la SPEC) :
+  eval    — évalue des items avec un backend (API/CLI) ; mode manuel : renvoie la consigne
+  export  — mode manuel : génère les prompts à coller (markdown numéroté)
+  import  — mode manuel : réimporte un fichier de réponses OU un fichier de notation
+  score   — agrège les résultats en un rapport markdown (leaderboard)
+
+Tout est en français. Aucune clé requise pour export/import/score.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from . import __version__
+from .backends import BackendIndisponible, obtenir_backend
+from .manual_io import exporter_prompts, importer_reponses
+from .models import Item, Result, charger_items, charger_resultats, ecrire_resultats
+from .report import ecrire_rapport
+from .scoring import (
+    generer_fichier_notation,
+    parser_fichier_notation,
+    scorer_automatiquement,
+)
+
+
+def _slug(nom: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_" else "-" for c in nom).strip("-") or "modele"
+
+
+def _run_id() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).strftime("run-%Y%m%dT%H%M%SZ")
+
+
+def _est_fichier_notation(chemin: Path) -> bool:
+    try:
+        debut = chemin.read_text(encoding="utf-8")[:200]
+    except OSError:
+        return False
+    return "Notation humaine" in debut
+
+
+# --------------------------------------------------------------------------- #
+# Commandes                                                                   #
+# --------------------------------------------------------------------------- #
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    items = charger_items(args.items)
+    sortie = Path(args.out)
+    exporter_prompts(items, args.model, sortie)
+    print(f"{len(items)} prompt(s) exporté(s) vers {sortie}")
+    print("Colle les réponses du modèle entre les balises, puis :")
+    print(f"  python -m kamerlang import --responses {sortie} --items {args.items} --out results/")
+    return 0
+
+
+def cmd_import(args: argparse.Namespace) -> int:
+    fichier = Path(args.responses)
+    if not fichier.is_file():
+        print(f"Erreur : fichier introuvable : {fichier}", file=sys.stderr)
+        return 1
+
+    out = Path(args.out)
+
+    # Cas 1 : fichier de NOTATION humaine (réponses ouvertes déjà notées).
+    if _est_fichier_notation(fichier):
+        resultats = parser_fichier_notation(fichier)
+        model = resultats[0].model if resultats else "inconnu"
+        chemin = ecrire_resultats(resultats, out / _slug(model) / f"{_run_id()}-humain.jsonl")
+        print(f"{len(resultats)} note(s) humaine(s) importée(s) vers {chemin}")
+        return 0
+
+    # Cas 2 : fichier de RÉPONSES (export manuel rempli).
+    items = charger_items(args.items)
+    par_id: dict[str, Item] = {it.id: it for it in items}
+    model, reponses = importer_reponses(fichier)
+
+    resultats: list[Result] = []
+    a_noter: list[tuple[Item, str]] = []
+    inconnus: list[str] = []
+
+    for item_id, reponse in reponses.items():
+        item = par_id.get(item_id)
+        if item is None:
+            inconnus.append(item_id)
+            continue
+        auto = scorer_automatiquement(item, reponse)
+        if auto is not None:
+            score, scored_by = auto
+            resultats.append(
+                Result(item_id=item_id, model=model, response=reponse, score=score, scored_by=scored_by)
+            )
+        else:
+            a_noter.append((item, reponse))
+
+    if inconnus:
+        print(f"Attention : {len(inconnus)} id inconnu(s) ignoré(s) : {', '.join(inconnus)}", file=sys.stderr)
+
+    if resultats:
+        chemin = ecrire_resultats(resultats, out / _slug(model) / f"{_run_id()}-qcm.jsonl")
+        print(f"{len(resultats)} QCM scoré(s) automatiquement -> {chemin}")
+
+    if a_noter:
+        notation = fichier.with_suffix(".notation.md")
+        generer_fichier_notation(a_noter, model, notation)
+        print(f"{len(a_noter)} réponse(s) ouverte(s) à noter à la main -> {notation}")
+        print("Remplis les scores (0 / 0.5 / 1) puis réimporte :")
+        print(f"  python -m kamerlang import --responses {notation} --out results/")
+
+    if not resultats and not a_noter:
+        print("Aucune réponse exploitable trouvée dans le fichier.", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    items = charger_items(args.items)
+    backend = obtenir_backend(args.backend, args.model)
+
+    ok, message = backend.disponible()
+    if not ok:
+        print(message, file=sys.stderr)
+        # Le mode manuel n'est pas une erreur fatale : on oriente vers export.
+        return 0 if args.backend.replace("_", "-") == "manual" else 2
+
+    out = Path(args.out)
+    resultats: list[Result] = []
+    a_noter: list[tuple[Item, str]] = []
+
+    for item in items:
+        try:
+            reponse = backend.generer(item.prompt)
+        except BackendIndisponible as exc:
+            print(f"Interruption : {exc}", file=sys.stderr)
+            return 2
+        auto = scorer_automatiquement(item, reponse)
+        if auto is not None:
+            score, scored_by = auto
+            resultats.append(
+                Result(item_id=item.id, model=args.model, response=reponse, score=score, scored_by=scored_by)
+            )
+        else:
+            a_noter.append((item, reponse))
+        print(f"  [{item.id}] évalué")
+
+    run = _run_id()
+    if resultats:
+        chemin = ecrire_resultats(resultats, out / _slug(args.model) / f"{run}-qcm.jsonl")
+        print(f"{len(resultats)} QCM scoré(s) -> {chemin}")
+    if a_noter:
+        notation = out / _slug(args.model) / f"{run}.notation.md"
+        generer_fichier_notation(a_noter, args.model, notation)
+        print(f"{len(a_noter)} réponse(s) ouverte(s) à noter -> {notation}")
+        print(f"  python -m kamerlang import --responses {notation} --out {out}")
+    return 0
+
+
+def cmd_score(args: argparse.Namespace) -> int:
+    items = charger_items(args.items)
+    resultats = charger_resultats(args.results)
+    chemin = ecrire_rapport(items, resultats, args.report)
+    print(f"Rapport écrit : {chemin} ({len(resultats)} résultat(s), {len(items)} item(s))")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# Parseur                                                                     #
+# --------------------------------------------------------------------------- #
+
+
+def construire_parseur() -> argparse.ArgumentParser:
+    parseur = argparse.ArgumentParser(
+        prog="kamerlang",
+        description="Harness d'évaluation du français camerounais par les LLM (kamerlang-bench).",
+    )
+    parseur.add_argument("--version", action="version", version=f"kamerlang {__version__}")
+    sous = parseur.add_subparsers(dest="commande", required=True, metavar="commande")
+
+    p_eval = sous.add_parser("eval", help="Évalue des items avec un backend.")
+    p_eval.add_argument("--items", required=True, help="Fichier .jsonl ou répertoire d'items.")
+    p_eval.add_argument(
+        "--backend", required=True,
+        choices=["manual", "anthropic", "openai", "claude-cli"],
+        help="Backend d'inférence.",
+    )
+    p_eval.add_argument("--model", required=True, help="Nom du modèle (étiquette du run).")
+    p_eval.add_argument("--out", default="results/", help="Répertoire de sortie des résultats.")
+    p_eval.set_defaults(func=cmd_eval)
+
+    p_exp = sous.add_parser("export", help="Mode manuel : génère les prompts à coller.")
+    p_exp.add_argument("--items", required=True, help="Fichier .jsonl ou répertoire d'items.")
+    p_exp.add_argument("--format", default="md", choices=["md"], help="Format d'export (md).")
+    p_exp.add_argument("--model", default="modele-manuel", help="Nom du modèle évalué.")
+    p_exp.add_argument("--out", default="prompts.md", help="Fichier markdown de sortie.")
+    p_exp.set_defaults(func=cmd_export)
+
+    p_imp = sous.add_parser("import", help="Mode manuel : réimporte réponses ou notation.")
+    p_imp.add_argument("--responses", required=True, help="Fichier de réponses OU de notation.")
+    p_imp.add_argument("--items", default="data/items/", help="Items (nécessaires pour scorer les QCM).")
+    p_imp.add_argument("--out", default="results/", help="Répertoire de sortie des résultats.")
+    p_imp.set_defaults(func=cmd_import)
+
+    p_sco = sous.add_parser("score", help="Agrège les résultats en un rapport markdown.")
+    p_sco.add_argument("--items", default="data/items/", help="Items (pour connaître les catégories).")
+    p_sco.add_argument("--results", required=True, help="Fichier .jsonl ou répertoire de résultats.")
+    p_sco.add_argument("--report", default="report.md", help="Fichier rapport de sortie.")
+    p_sco.set_defaults(func=cmd_score)
+
+    return parseur
+
+
+def main(argv: list[str] | None = None) -> int:
+    parseur = construire_parseur()
+    args = parseur.parse_args(argv)
+    try:
+        return args.func(args)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Erreur : {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

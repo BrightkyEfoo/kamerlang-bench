@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kamerlang"
+version = "0.1.0"
+description = "Harness d'évaluation du benchmark kamerlang-bench (compréhension du français camerounais par les LLM)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Brightman Efo'o" }]
+keywords = ["benchmark", "llm", "camfranglais", "cameroun", "nlp"]
+dependencies = []
+
+[project.optional-dependencies]
+# Backends HTTP optionnels : au moins l'un des deux suffit.
+http = ["httpx>=0.24"]
+dev = ["pytest>=7.0", "ruff>=0.1", "httpx>=0.24"]
+
+[project.scripts]
+kamerlang = "kamerlang.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]
+ignore = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
