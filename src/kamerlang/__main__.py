@@ -25,6 +25,7 @@ from .scoring import (
     parser_fichier_notation,
     scorer_automatiquement,
 )
+from .agreement import charger_notes, comparer_tous, rendre_rapport_markdown
 from .validation import appliquer_validation, rendre_stats_markdown, statistiques
 
 
@@ -219,6 +220,34 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_agreement(args: argparse.Namespace) -> int:
+    fichiers = list(args.files)
+    if len(fichiers) < 2:
+        print("Fournis au moins deux fichiers de juges (notation .md ou résultats .jsonl).", file=sys.stderr)
+        return 1
+
+    etiquettes = args.label or []
+    annotations: dict[str, dict[str, float]] = {}
+    for i, chemin in enumerate(fichiers):
+        p = Path(chemin)
+        if not p.is_file():
+            print(f"Erreur : fichier introuvable : {p}", file=sys.stderr)
+            return 1
+        nom = etiquettes[i] if i < len(etiquettes) else p.stem
+        annotations[nom] = charger_notes(p)
+
+    paires = comparer_tous(annotations)
+    if all(p.n_communs == 0 for p in paires):
+        print("Aucun item commun entre les juges — vérifie qu'ils ont noté les mêmes items.", file=sys.stderr)
+        return 1
+
+    print(rendre_rapport_markdown(paires))
+    if args.report:
+        Path(args.report).write_text(rendre_rapport_markdown(paires) + "\n", encoding="utf-8")
+        print(f"\nRapport écrit : {args.report}")
+    return 0
+
+
 def cmd_score(args: argparse.Namespace) -> int:
     items = charger_items(args.items)
     resultats = charger_resultats(args.results)
@@ -274,6 +303,12 @@ def construire_parseur() -> argparse.ArgumentParser:
     p_val.add_argument("--ids-file", help="Fichier texte : un id par ligne (# = commentaire).")
     p_val.add_argument("--by", required=True, help="Nom du locuteur natif qui valide.")
     p_val.set_defaults(func=cmd_validate)
+
+    p_agr = sous.add_parser("agreement", help="Mesure l'accord inter-juges (accord exact + kappa).")
+    p_agr.add_argument("files", nargs="+", help="Fichiers de juges (notation .md ou résultats .jsonl).")
+    p_agr.add_argument("--label", action="append", help="Étiquette d'un juge (répétable, dans l'ordre des fichiers).")
+    p_agr.add_argument("--report", help="Écrit aussi le rapport markdown dans ce fichier.")
+    p_agr.set_defaults(func=cmd_agreement)
 
     p_sco = sous.add_parser("score", help="Agrège les résultats en un rapport markdown.")
     p_sco.add_argument("--items", default="data/items/", help="Items (pour connaître les catégories).")
