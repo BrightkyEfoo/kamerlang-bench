@@ -11,14 +11,17 @@
 
 ## v0.5 — premières mesures
 
+- [x] Outillage de validation : `stats` (progression par catégorie) + `validate` (trace qui/quand)
 - [ ] 100+ items validés
 - [ ] Mesures sur 3+ modèles (chiffres réels publiés)
-- [ ] Leaderboard markdown auto-généré
+- [x] Leaderboard markdown auto-généré
 - [ ] Appel public à contributions (LinkedIn + communauté tech Douala/Yaoundé)
 
 ## v1 — le benchmark cité
 
-- [ ] Juge LLM pour les réponses ouvertes (avec accord inter-juges mesuré)
+- [x] Juge LLM pour les réponses ouvertes (`judge`, scored_by=judge)
+- [x] Accord inter-juges mesuré (`agreement` : accord exact + kappa de Cohen)
+- [ ] Corréler juge LLM et notes humaines sur un lot réel (le juge n'est fiable qu'une fois cet accord validé)
 - [ ] 300+ items, plusieurs contributeurs locuteurs natifs
 - [ ] Site leaderboard public
 - [ ] Extension : vocaux (ASR) ? autres pays francophones ? — décidé par les résultats

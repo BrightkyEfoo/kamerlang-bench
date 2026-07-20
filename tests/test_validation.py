@@ -2,8 +2,6 @@
 
 import json
 
-import pytest
-
 from kamerlang.models import Item, charger_items
 from kamerlang.validation import (
     appliquer_validation,

@@ -16,7 +16,9 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .agreement import charger_notes, comparer_tous, rendre_rapport_markdown
 from .backends import BackendIndisponible, obtenir_backend
+from .judge import juger_lot
 from .manual_io import exporter_prompts, importer_reponses
 from .models import Item, Result, charger_items, charger_resultats, ecrire_resultats
 from .report import ecrire_rapport
@@ -25,7 +27,6 @@ from .scoring import (
     parser_fichier_notation,
     scorer_automatiquement,
 )
-from .agreement import charger_notes, comparer_tous, rendre_rapport_markdown
 from .validation import appliquer_validation, rendre_stats_markdown, statistiques
 
 
@@ -248,6 +249,54 @@ def cmd_agreement(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_judge(args: argparse.Namespace) -> int:
+    fichier = Path(args.responses)
+    if not fichier.is_file():
+        print(f"Erreur : fichier introuvable : {fichier}", file=sys.stderr)
+        return 1
+
+    items = charger_items(args.items)
+    par_id: dict[str, Item] = {it.id: it for it in items}
+    model, reponses = importer_reponses(fichier)
+
+    backend = obtenir_backend(args.judge_backend, args.judge_model)
+    ok, message = backend.disponible()
+    if not ok:
+        print(message, file=sys.stderr)
+        return 2
+
+    a_juger: list[tuple[Item, str]] = []
+    inconnus: list[str] = []
+    for item_id, reponse in reponses.items():
+        item = par_id.get(item_id)
+        if item is None:
+            inconnus.append(item_id)
+            continue
+        if item.type != "qcm":
+            a_juger.append((item, reponse))
+
+    if inconnus:
+        print(f"Attention : {len(inconnus)} id inconnu(s) ignoré(s) : {', '.join(inconnus)}", file=sys.stderr)
+    if not a_juger:
+        print("Aucune réponse ouverte à juger (les QCM sont scorés en exact match).", file=sys.stderr)
+        return 1
+
+    resultats, echecs = juger_lot(a_juger, backend)
+
+    out = Path(args.out)
+    if resultats:
+        chemin = ecrire_resultats(
+            resultats, out / _slug(model) / f"{_run_id()}-juge-{_slug(args.judge_model)}.jsonl"
+        )
+        print(f"{len(resultats)} réponse(s) notée(s) par le juge « {args.judge_model} » -> {chemin}")
+    for item_id, raison in echecs:
+        print(f"Échec juge sur '{item_id}' : {raison}", file=sys.stderr)
+    if not resultats:
+        return 1
+    print("Astuce : compare le juge aux notes humaines avec `kamerlang agreement`.")
+    return 0
+
+
 def cmd_score(args: argparse.Namespace) -> int:
     items = charger_items(args.items)
     resultats = charger_resultats(args.results)
@@ -303,6 +352,18 @@ def construire_parseur() -> argparse.ArgumentParser:
     p_val.add_argument("--ids-file", help="Fichier texte : un id par ligne (# = commentaire).")
     p_val.add_argument("--by", required=True, help="Nom du locuteur natif qui valide.")
     p_val.set_defaults(func=cmd_validate)
+
+    p_jug = sous.add_parser("judge", help="Note les réponses ouvertes via un juge LLM (scored_by=judge).")
+    p_jug.add_argument("--responses", required=True, help="Fichier de réponses (issu de export, rempli).")
+    p_jug.add_argument("--items", default="data/items/", help="Items (rubriques + catégories).")
+    p_jug.add_argument(
+        "--judge-backend", required=True,
+        choices=["manual", "anthropic", "openai", "claude-cli"],
+        help="Backend du juge LLM.",
+    )
+    p_jug.add_argument("--judge-model", required=True, help="Modèle juge (étiquette du run).")
+    p_jug.add_argument("--out", default="results/", help="Répertoire de sortie des résultats.")
+    p_jug.set_defaults(func=cmd_judge)
 
     p_agr = sous.add_parser("agreement", help="Mesure l'accord inter-juges (accord exact + kappa).")
     p_agr.add_argument("files", nargs="+", help="Fichiers de juges (notation .md ou résultats .jsonl).")

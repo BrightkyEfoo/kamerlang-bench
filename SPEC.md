@@ -58,3 +58,32 @@ python -m kamerlang score --results results/ --report report.md  # scoring + lea
 - Python 3.10+, stdlib au maximum (requests/httpx et pytest seuls extras autorisés)
 - Aucune donnée inventée présentée comme validée : les items seed sont des propositions à faire valider par des locuteurs natifs
 - Tout en français (docs, messages CLI)
+
+## Extensions v0.5 / v1 (additives — les contrats v0 restent valides)
+
+Les ajouts ci-dessous n'altèrent aucun champ existant ; ils sont rétro-compatibles
+(un item ou un outil v0 continue de fonctionner tel quel).
+
+### Champs d'item optionnels (traçabilité de validation)
+
+```json
+{ "validated": true, "validated_by": "Brightky", "validated_at": "2026-07-20T10:00:00Z" }
+```
+
+`validated_by` / `validated_at` ne sont émis que lorsqu'un item est validé. Un item
+non validé conserve exactement le format seed d'origine (ces clés sont absentes).
+
+### Sous-commandes ajoutées
+
+```
+python -m kamerlang stats     --items data/items/                 # progression de validation par catégorie
+python -m kamerlang validate  --items data/items/ --id <id> --by <nom>   # marque des items validés (trace qui/quand)
+python -m kamerlang judge     --responses <fichier> --judge-backend <b> --judge-model <m> --out results/
+                              # note les réponses ouvertes via un juge LLM (scored_by=judge)
+python -m kamerlang agreement <fichier_juge_a> <fichier_juge_b> [--label ...] [--report x.md]
+                              # accord inter-juges : accord exact + kappa de Cohen
+```
+
+Le juge LLM ne remplace pas la notation humaine : il n'est fiable qu'une fois son
+accord avec les humains mesuré (via `agreement`). C'est la garantie méthodologique
+avant toute publication de chiffres.
