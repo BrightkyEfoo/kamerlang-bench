@@ -25,6 +25,7 @@ from .scoring import (
     parser_fichier_notation,
     scorer_automatiquement,
 )
+from .validation import appliquer_validation, rendre_stats_markdown, statistiques
 
 
 def _slug(nom: str) -> str:
@@ -161,6 +162,63 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_stats(args: argparse.Namespace) -> int:
+    items = charger_items(args.items)
+    stats = statistiques(items)
+    print("Progression de validation (locuteurs natifs) :")
+    print(rendre_stats_markdown(stats))
+    glob = stats[-1]
+    restants = glob.total - glob.valides
+    if restants:
+        print(f"\nReste {restants} item(s) à valider avant de publier des mesures.")
+    else:
+        print("\nTous les items sont validés. Prêt pour des mesures publiables.")
+    return 0
+
+
+def _ids_depuis_args(args: argparse.Namespace) -> list[str]:
+    ids: list[str] = list(args.id or [])
+    if args.ids_file:
+        chemin = Path(args.ids_file)
+        if not chemin.is_file():
+            raise FileNotFoundError(f"Fichier d'ids introuvable : {chemin}")
+        for ligne in chemin.read_text(encoding="utf-8").splitlines():
+            ligne = ligne.strip()
+            if ligne and not ligne.startswith("#"):
+                ids.append(ligne)
+    # Dédoublonnage en conservant l'ordre.
+    vus: set[str] = set()
+    uniques: list[str] = []
+    for i in ids:
+        if i not in vus:
+            vus.add(i)
+            uniques.append(i)
+    return uniques
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    ids = _ids_depuis_args(args)
+    if not ids:
+        print("Aucun id fourni. Utilise --id cmf-001 [--id ...] ou --ids-file fichier.txt", file=sys.stderr)
+        return 1
+
+    bilan = appliquer_validation(args.items, ids, args.by)
+
+    if bilan.valides:
+        print(f"{len(bilan.valides)} item(s) validé(s) par {args.by} : {', '.join(bilan.valides)}")
+    if bilan.deja_valides:
+        print(f"{len(bilan.deja_valides)} déjà validé(s), ignoré(s) : {', '.join(bilan.deja_valides)}")
+    if bilan.fichiers_modifies:
+        print(f"Fichiers mis à jour : {', '.join(bilan.fichiers_modifies)}")
+    if bilan.introuvables:
+        print(f"Attention : id introuvable(s) : {', '.join(bilan.introuvables)}", file=sys.stderr)
+        return 1
+    if not bilan.valides and not bilan.deja_valides:
+        print("Rien à valider.", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_score(args: argparse.Namespace) -> int:
     items = charger_items(args.items)
     resultats = charger_resultats(args.results)
@@ -205,6 +263,17 @@ def construire_parseur() -> argparse.ArgumentParser:
     p_imp.add_argument("--items", default="data/items/", help="Items (nécessaires pour scorer les QCM).")
     p_imp.add_argument("--out", default="results/", help="Répertoire de sortie des résultats.")
     p_imp.set_defaults(func=cmd_import)
+
+    p_sta = sous.add_parser("stats", help="Progression de validation des items par catégorie.")
+    p_sta.add_argument("--items", default="data/items/", help="Fichier .jsonl ou répertoire d'items.")
+    p_sta.set_defaults(func=cmd_stats)
+
+    p_val = sous.add_parser("validate", help="Marque des items comme validés (locuteur natif).")
+    p_val.add_argument("--items", default="data/items/", help="Fichier .jsonl ou répertoire d'items.")
+    p_val.add_argument("--id", action="append", help="Id d'un item à valider (répétable).")
+    p_val.add_argument("--ids-file", help="Fichier texte : un id par ligne (# = commentaire).")
+    p_val.add_argument("--by", required=True, help="Nom du locuteur natif qui valide.")
+    p_val.set_defaults(func=cmd_validate)
 
     p_sco = sous.add_parser("score", help="Agrège les résultats en un rapport markdown.")
     p_sco.add_argument("--items", default="data/items/", help="Items (pour connaître les catégories).")

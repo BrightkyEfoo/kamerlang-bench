@@ -38,6 +38,10 @@ class Item:
     source: str
     validated: bool = False
     choices: list[str] = field(default_factory=list)
+    # Traçabilité de validation (additif, optionnel — voir SPEC « Extension v0.5 »).
+    # Renseignés uniquement quand un locuteur natif valide l'item.
+    validated_by: str = ""
+    validated_at: str = ""
 
     @classmethod
     def from_dict(cls, data: dict, *, origine: str = "<inconnue>") -> Item:
@@ -110,6 +114,8 @@ class Item:
             source=str(data["source"]),
             validated=validated,
             choices=[str(c) for c in choices],
+            validated_by=str(data.get("validated_by", "") or ""),
+            validated_at=str(data.get("validated_at", "") or ""),
         )
 
     def to_dict(self) -> dict:
@@ -125,6 +131,12 @@ class Item:
         }
         if self.type == "qcm":
             d["choices"] = self.choices
+        # N'émettre la traçabilité que si elle est renseignée : les items non
+        # validés gardent exactement le format seed d'origine.
+        if self.validated_by:
+            d["validated_by"] = self.validated_by
+        if self.validated_at:
+            d["validated_at"] = self.validated_at
         return d
 
 
@@ -223,6 +235,16 @@ def _lignes_non_vides(fichier: Path) -> Iterator[str]:
         for ligne in fh:
             if ligne.strip():
                 yield ligne
+
+
+def ecrire_items(items: Iterable[Item], fichier: str | Path) -> Path:
+    """Réécrit une liste d'items au format JSONL (un objet par ligne, ordre conservé)."""
+    fichier = Path(fichier)
+    fichier.parent.mkdir(parents=True, exist_ok=True)
+    with fichier.open("w", encoding="utf-8") as fh:
+        for it in items:
+            fh.write(json.dumps(it.to_dict(), ensure_ascii=False) + "\n")
+    return fichier
 
 
 def charger_resultats(chemin: str | Path) -> list[Result]:
